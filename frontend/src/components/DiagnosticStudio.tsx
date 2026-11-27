@@ -1,0 +1,68 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, CircleHelp, Clock3, Download, FileImage, HeartPulse, LoaderCircle, ShieldCheck, UploadCloud } from 'lucide-react';
+import { benchmarkData, sampleScans } from '../data/benchmarkData';
+import { runSegmentationInference } from '../services/apiClient';
+import type { SampleScan } from '../types/segmentation';
+import { computeTriageMetrics, exportTriageCardPng } from '../utils/triageReport';
+import { sampleImageUrls, syntheticScans } from '../utils/sampleEngine';
+import { useWorkspace } from './WorkspaceContext';
+import SegmentationCanvas from './SegmentationCanvas';
+
+export default function DiagnosticStudio() {
+  const {scan,setScan,customFile,setCustomFile,modelId,setModelId,inference,setInference}=useWorkspace();
+  const [threshold, setThreshold] = useState(.45);
+  const [boneOn, setBoneOn] = useState(true);
+  const [fractureOn, setFractureOn] = useState(true);
+  const [boneOpacity, setBoneOpacity] = useState(.28);
+  const [fractureOpacity, setFractureOpacity] = useState(.82);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [error, setError] = useState('');
+  const model = benchmarkData.find((item)=>item.id===modelId)!;
+  const metrics = useMemo(()=>inference ? computeTriageMetrics(inference.boneMask,inference.fractureProbMap,threshold) : undefined,[inference,threshold]);
+  const sampleGroundTruth = !customFile && inference?.sampleFallback ? syntheticScans.find((item)=>item.scan.id===scan.id)?.groundTruthMask : undefined;
+
+  useEffect(()=>{
+    let current=true; setLoading(true); setError(''); setInference(undefined);
+    runSegmentationInference({scan:customFile?undefined:scan,customFile,modelId}).then((result)=>{if(current)setInference(result)}).catch(()=>{if(current)setError('The image could not be processed. Try another image.')}).finally(()=>{if(current)setLoading(false)});
+    return ()=>{current=false};
+  },[scan,customFile,modelId]);
+
+  const selectScan=(item:SampleScan)=>{setCustomFile(undefined);setScan(item)};
+  const acceptFile=(file?:File)=>{if(file){setCustomFile(file);setError('')}};
+  const handleExport = async () => {
+    if (!inference) return;
+    setExportError(''); setExporting(true);
+    try {
+      await exportTriageCardPng({ imageData: inference.imageData, inference, scanTitle: customFile?.name ?? scan.title,
+        model, threshold, boneOn, fractureOn, boneOpacity, fractureOpacity });
+    } catch (error) {
+      console.error('Triage report export failed:', error);
+      setExportError(error instanceof Error ? `Export failed: ${error.message}` : 'Export failed. Please try again.');
+    } finally { setExporting(false); }
+  };
+
+  return <div className="mx-auto grid max-w-[1680px] gap-5 px-4 py-5 xl:grid-cols-[260px_minmax(480px,1fr)_292px] xl:px-6">
+    <aside className="space-y-4">
+      <PanelTitle number="01" title="FracAtlas test gallery" detail="Select a scan to start inference"/>
+      <div className="space-y-2">{sampleScans.map((item,index)=><button key={item.id} onClick={()=>selectScan(item)} className={`w-full rounded-xl border p-3 text-left transition ${!customFile&&scan.id===item.id?'border-cyan-400/40 bg-cyan-400/[0.07]':'border-slate-800 bg-slate-900/50 hover:border-slate-700'}`}><div className="flex items-start justify-between gap-2"><span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Scan 0{index+1}</span>{item.isFailureCase&&<span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[9px] font-bold uppercase text-amber-300">Edge Case</span>}</div><div className="mt-1.5 flex items-center justify-between gap-2"><div><p className="text-sm font-semibold leading-tight text-slate-200">{item.anatomy.replace(' (Edge Case)','')}</p><p className="mt-1 text-[11px] text-slate-500">{item.difficulty}</p></div><img src={sampleImageUrls[item.id]} alt={`${item.anatomy} radiograph preview`} className="h-12 w-10 shrink-0 rounded-md border border-slate-700 object-cover grayscale" onError={(event)=>{event.currentTarget.style.display='none'}}/></div></button>)}</div>
+      <label onDragOver={e=>{e.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);acceptFile(e.dataTransfer.files[0])}} className={`block cursor-pointer rounded-xl border border-dashed p-4 transition ${dragging?'border-cyan-400 bg-cyan-400/10':'border-slate-700 bg-slate-900/40 hover:border-slate-600'}`}><input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e=>acceptFile(e.target.files?.[0])}/><div className="flex items-center gap-3"><div className="rounded-lg bg-slate-800 p-2 text-cyan-300"><UploadCloud size={17}/></div><div><p className="text-xs font-semibold text-slate-200">Custom X-ray upload</p><p className="mt-0.5 text-[10px] text-slate-500">Drop PNG, JPG, or WebP</p></div></div>{customFile&&<p className="mt-3 truncate text-[11px] text-cyan-300">{customFile.name}</p>}</label>
+      <div className="space-y-2"><PanelTitle number="02" title="Architecture selector" detail="Locked test-set benchmark"/>{benchmarkData.map(item=><button key={item.id} onClick={()=>setModelId(item.id)} className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${modelId===item.id?'border-slate-600 bg-slate-800/80':'border-slate-800 bg-slate-900/40 hover:bg-slate-900'}`}><div className="flex items-center justify-between gap-1"><span className="text-xs font-semibold text-slate-200">{item.name}</span>{item.id==='attresunet'?<span className="whitespace-nowrap rounded bg-cyan-400/10 px-1.5 py-0.5 text-[8px] font-bold text-cyan-300">PROPOSED #1</span>:item.id==='p2_yolov8'?<span className="whitespace-nowrap rounded bg-violet-400/10 px-1.5 py-0.5 text-[8px] font-bold text-violet-300">PROPOSED #2</span>:null}</div><p className="mt-1 text-[10px] text-slate-500">Fracture Dice <b className="text-slate-300">{item.fractureDice.toFixed(4)}</b><span className="px-1.5">·</span>{item.paramsM.toFixed(2)}M params</p></button>)}</div>
+    </aside>
+
+    <section className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-cyan-300">Live diagnostic viewport</p><h2 className="mt-1 text-lg font-semibold text-slate-100">{customFile?.name ?? scan.title}</h2></div><div className="flex items-center gap-2 text-xs text-slate-500"><FileImage size={14}/>{customFile?'Uploaded radiograph':'FracAtlas sample'}<span className="mx-1 text-slate-700">/</span>256 × 256</div></div>
+      <div className="relative">{inference?<SegmentationCanvas inference={inference} threshold={threshold} groundTruthMask={sampleGroundTruth} boneOn={boneOn} fractureOn={fractureOn} boneOpacity={boneOpacity} fractureOpacity={fractureOpacity} setBoneOn={setBoneOn} setFractureOn={setFractureOn} setBoneOpacity={setBoneOpacity} setFractureOpacity={setFractureOpacity}/>:<div className="grid aspect-square place-items-center rounded-2xl border border-slate-800 bg-slate-900"><LoaderCircle className="animate-spin text-cyan-300"/></div>}{loading&&<div className="absolute right-3 top-14 flex items-center gap-2 rounded-full border border-slate-700 bg-slate-950/90 px-3 py-1.5 text-[10px] text-slate-300"><LoaderCircle size={12} className="animate-spin text-cyan-300"/>Running inference</div>}{error&&<div className="mt-2 rounded-lg border border-rose-900/60 bg-rose-950/30 p-2 text-xs text-rose-300">{error}</div>}</div>
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-semibold text-slate-200">Live fracture probability threshold <span className="font-mono text-rose-300">τ {threshold.toFixed(2)}</span></p><p className="mt-1 text-[10px] text-slate-500">Updates overlays and biomarkers locally without another inference request.</p></div><div className="flex flex-wrap gap-1.5">{[['High-Recall',.25],['Balanced',.45],['High-Precision',.65]].map(([label,value])=><button key={String(label)} onClick={()=>setThreshold(Number(value))} className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-medium ${threshold===value?'border-rose-400/30 bg-rose-400/10 text-rose-300':'border-slate-700 text-slate-400 hover:text-white'}`}>{label} <span className="font-mono">{Number(value).toFixed(2)}</span></button>)}</div></div><input aria-label="Fracture probability threshold" type="range" min=".15" max=".85" step=".01" value={threshold} onChange={e=>setThreshold(Number(e.target.value))} className="mt-4 w-full accent-rose-400"/><div className="mt-1 flex justify-between text-[9px] text-slate-600"><span>0.15 · Sensitive</span><span>0.85 · Specific</span></div></div>
+    </section>
+
+    <aside className="space-y-4">
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4"><div className="flex items-center justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-500">Systems telemetry</p><h3 className="mt-1 text-sm font-semibold">Inference pipeline</h3></div><Clock3 size={17} className="text-cyan-300"/></div><div className="mt-4 space-y-3">{[['CLAHE preprocessing',inference?.latencyBreakdown.claheMs??0],['Model forward pass',inference?.latencyBreakdown.inferenceMs??0],['Mask post-processing',inference?.latencyBreakdown.postprocessMs??0]].map(([label,value])=><LatencyRow key={String(label)} label={String(label)} value={Number(value)}/>)}</div><div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3"><div className="flex items-center justify-between text-[10px] text-slate-500"><span>Total pipeline</span><span>{inference?.latencyBreakdown.totalMs.toFixed(2)??'—'} ms</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-sky-300" style={{width:`${Math.min(100,(inference?.latencyBreakdown.totalMs??0)/30*100)}%`}}/></div></div><div className="mt-3 flex items-center justify-between"><span className="text-[10px] text-slate-500">Engine mode</span><span className={`rounded-full px-2 py-1 text-[9px] font-semibold uppercase ${inference?.engineMode==='onnx'?'bg-emerald-400/10 text-emerald-300':inference?.engineMode==='fallback_heuristic'?'bg-amber-400/10 text-amber-300':'bg-sky-400/10 text-sky-300'}`}>{inference?.engineMode?.replace('_',' ')??'starting'}</span></div></section>
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4"><div className="flex items-center justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-500">Quantitative biomarkers</p><h3 className="mt-1 text-sm font-semibold">Mask-derived metrics</h3></div><HeartPulse size={17} className="text-rose-300"/></div><div className="mt-4 space-y-3">{[['Fracture area',metrics?.fracturePixels.toLocaleString()??'—','px'],['Bone area',metrics?.bonePixels.toLocaleString()??'—','px'],['Fracture / bone ratio',metrics?.fractureToBoneRatioPct.toFixed(3)??'—','%'],['Peak fracture probability',metrics?.peakConfidencePct.toFixed(2)??'—','%']].map(([label,value,unit])=><div key={label} className="flex items-center justify-between"><span className="text-[11px] text-slate-500">{label}</span><span className="font-mono text-xs font-semibold text-slate-200">{value}<small className="ml-1 text-[9px] font-normal text-slate-500">{unit}</small></span></div>)}</div><div className={`mt-4 rounded-xl border p-3 ${(metrics?.fracturePixels??0)>=18?'border-rose-500/20 bg-rose-500/[.08]':(metrics?.fracturePixels??0)>=4?'border-amber-500/20 bg-amber-500/[.08]':'border-emerald-500/20 bg-emerald-500/[.07]'}`}><div className="flex items-center gap-2">{(metrics?.fracturePixels??0)>=18?<AlertTriangle size={15} className="text-rose-300"/>:(metrics?.fracturePixels??0)>=4?<CircleHelp size={15} className="text-amber-300"/>:<ShieldCheck size={15} className="text-emerald-300"/>}<span className="text-[10px] font-bold leading-tight text-slate-200">{metrics?.triagePriority??'Calculating triage priority'}</span></div></div><button type="button" disabled={!inference||exporting} onClick={()=>void handleExport()} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-400 px-3 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-40"><Download size={15}/>{exporting?'Preparing PNG…':'Export Triage Card (PNG)'}<ArrowUpRight size={14}/></button>{exportError&&<p role="alert" className="mt-2 rounded-lg border border-rose-500/20 bg-rose-500/10 p-2 text-[10px] text-rose-200">{exportError}</p>}</section>
+    </aside>
+  </div>;
+}
+function PanelTitle({number,title,detail}:{number:string;title:string;detail:string}){return <div><p className="text-[9px] font-bold uppercase tracking-[.2em] text-slate-500">{number} / Workspace</p><h3 className="mt-1 text-xs font-semibold text-slate-200">{title}</h3><p className="mt-1 text-[10px] text-slate-600">{detail}</p></div>}
+function LatencyRow({label,value}:{label:string;value:number}){return <div><div className="mb-1 flex justify-between gap-2 text-[10px]"><span className="text-slate-500">{label}</span><span className="font-mono text-slate-300">{value.toFixed(2)} ms</span></div><div className="h-1 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-cyan-400/70" style={{width:`${Math.min(100,value/20*100)}%`}}/></div></div>}

@@ -1,0 +1,1 @@
+"""OsteoSight inference service."""
